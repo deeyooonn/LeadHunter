@@ -76,6 +76,20 @@ function determineWebsiteStatus(url?: string | null): WebsiteStatus {
   return 'CUSTOM_WEBSITE';
 }
 
+const EXTENDED_LEAD_FIELDS = new Set([
+  'location_name',
+  'business_category',
+  'email_validation_status',
+  'email_validation_reason',
+  'email_validated_at',
+]);
+
+function toLegacyLead(lead: LeadInsert) {
+  return Object.fromEntries(
+    Object.entries(lead).filter(([column]) => !EXTENDED_LEAD_FIELDS.has(column)),
+  ) as Omit<LeadInsert, 'location_name' | 'business_category' | 'email_validation_status' | 'email_validation_reason' | 'email_validated_at'>;
+}
+
 /**
  * Build a human-readable address from OSM addr:* tags.
  * Falls back to a placeholder including the city/area name.
@@ -448,17 +462,31 @@ export async function POST(request: NextRequest) {
     // ── Step 4: Upsert into Supabase ──────────────────────────────────────────
     const CHUNK_SIZE = 100;
     const allUpserted: Lead[] = [];
+    let usingLegacySchema = false;
+    let storageWarning: string | undefined;
 
     for (let i = 0; i < leadsToInsert.length; i += CHUNK_SIZE) {
       const chunk = leadsToInsert.slice(i, i + CHUNK_SIZE);
 
-      const { data: upsertedChunk, error: dbError } = await supabaseServer
+      let { data: upsertedChunk, error: dbError } = await supabaseServer
         .from('leads')
-        .upsert(chunk, {
+        .upsert(usingLegacySchema ? chunk.map(toLegacyLead) : chunk, {
           onConflict: 'place_id',
           ignoreDuplicates: false,
         })
         .select();
+
+      if (dbError && !usingLegacySchema && /schema cache|column .* does not exist/i.test(dbError.message)) {
+        console.warn('[discover] Extended lead columns are not migrated; retrying with the base leads schema.');
+        usingLegacySchema = true;
+        ({ data: upsertedChunk, error: dbError } = await supabaseServer
+          .from('leads')
+          .upsert(chunk.map(toLegacyLead), { onConflict: 'place_id', ignoreDuplicates: false })
+          .select());
+        if (!dbError) {
+          storageWarning = 'Results were saved. Apply the lead-fields migration to store category, location, and email-validation details.';
+        }
+      }
 
       if (dbError) {
         console.warn(`[discover] Supabase upsert warning on chunk ${i / CHUNK_SIZE + 1}:`, dbError.message);
@@ -478,13 +506,21 @@ export async function POST(request: NextRequest) {
       }
 
       if (upsertedChunk) {
-        allUpserted.push(...(upsertedChunk as Lead[]));
+        if (usingLegacySchema) {
+          const sourceByPlaceId = new Map(chunk.map((lead) => [lead.place_id, lead]));
+          allUpserted.push(...upsertedChunk.map((saved) => ({
+            ...sourceByPlaceId.get(saved.place_id),
+            ...saved,
+          })) as Lead[]);
+        } else {
+          allUpserted.push(...(upsertedChunk as Lead[]));
+        }
       }
     }
 
     console.log(`[discover] Successfully upserted ${allUpserted.length} leads for "${locationTarget}"`);
 
-    return NextResponse.json({ leads: allUpserted });
+    return NextResponse.json({ leads: allUpserted, warning: storageWarning });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'An unexpected error occurred';
     console.error('[discover] Unhandled error:', err);
