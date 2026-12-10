@@ -35,7 +35,7 @@ The SQL settings default to a 20-message daily cap, 90–420 second random delay
 
 ## 4. Queue dispatch
 
-`vercel.json` schedules `GET /api/outreach/dispatch` every minute. It processes at most one due item per invocation. The route accepts either `Authorization: Bearer <CRON_SECRET>` or the admin token. Vercel documents minute-level Cron for Pro and Enterprise; Hobby is limited to once-per-day execution, so minute-level release requires an eligible plan or a separate scheduler. See [Vercel Cron schedule limits](https://vercel.com/i/event-driven-architecture).
+`vercel.json` schedules `GET /api/outreach/dispatch` once per day for Vercel Hobby compatibility. It processes at most one due item per invocation, so Hobby dispatches at most one queued item per day. The route accepts either `Authorization: Bearer <CRON_SECRET>` or the admin token. Minute-level queue dispatch requires Vercel Pro/Enterprise or a separate scheduler. See [Vercel Cron schedule limits](https://vercel.com/i/event-driven-architecture).
 
 ## 5. Provider integration contract
 

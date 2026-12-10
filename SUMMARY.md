@@ -25,7 +25,7 @@ The second migration adds lead category/location and email-validation fields, ou
 - Supabase, Anthropic, admin, webhook, and cron secrets are server-only.
 - Outreach routes require `OUTREACH_ADMIN_TOKEN` (minimum 32 characters), except public unsubscribe links and the authenticated webhook.
 - `DryRunEmailProvider` is the only provider implementation. It logs metadata and never sends. A real provider must be chosen and implemented before delivery can be enabled.
-- Vercel Cron invokes the dispatcher once per minute. Vercel Hobby is limited to daily execution; minute-level queue release needs a supported plan or another scheduler.
+- Vercel Cron invokes the dispatcher once daily for Hobby compatibility. Minute-level queue release needs a supported plan or another scheduler.
 - Website checks reject local/private IP destinations and validate every redirect. Response bodies are limited to 2 MiB.
 - CSV export neutralizes cells beginning with spreadsheet formula characters.
 

@@ -46,4 +46,4 @@ Run `npm test` for the unit tests and `npm run build` for a production build. Se
 - Supabase must have both migrations applied for the extended lead fields and outreach tables.
 - AI drafting requires a server-side Anthropic key and model setting.
 - Email delivery is intentionally unavailable until an email provider is chosen. The application currently logs a dry-run result and marks it `DRY_RUN`; it does not deliver messages.
-- The queue uses a one-minute Vercel Cron schedule. Vercel Hobby projects do not support minute-level schedules; the queue needs a plan that supports them or a separate scheduler.
+- The queue uses a daily Vercel Cron schedule so it deploys on Vercel Hobby. Hobby dispatches at most one due item per day; minute-level queue dispatch needs a supported plan or another scheduler.

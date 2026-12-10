@@ -6,7 +6,7 @@
   "crons": [
     {
       "path": "/api/outreach/dispatch",
-      "schedule": "* * * * *"
+      "schedule": "0 0 * * *"
     }
   ]
 }
