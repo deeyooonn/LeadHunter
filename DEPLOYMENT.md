@@ -1,11 +1,17 @@
-# Original LeadHunter deployment
+# Deployment notes
 
-The deployed Next.js application uses live OpenStreetMap discovery and actual website enrichment. Synthetic portfolio responses and the sample-data banner have been removed.
+Live application URL: https://leadhunter-snowy.vercel.app
+Source repository: https://github.com/deeyooonn/LeadHunter
 
-Production configuration uses the original project's NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY and server-only SUPABASE_SERVICE_ROLE_KEY. Do not commit private settings.
+The feature and UI changes in this checkout are local and have not been deployed. The live site remains the previously deployed LeadHunter release.
 
-The original Supabase project `wmqsqvupaaodvcvekryg` was restored on 2026-11-03. Its public schema was empty, so `supabase/migrations/001_create_leads.sql` was applied to create the table expected by the application. A server-role empty read now returns HTTP 200; an anonymous read is denied. No fabricated leads were inserted. The same active free project now hosts separate Margal account/reservation tables; browser roles still cannot read leads.
+## Before deploying these changes
 
-Real discovered results can be used during the session and exported to CSV when persistence fails. Website enrichment returns its actual result plus a visible saving-unavailable notice when saving fails. External discovery/enrichment availability remains separate from database connectivity.
+1. Apply `supabase/migrations/002_outreach.sql` after `001_create_leads.sql`. The current discovery route writes the new category/location/email-validation fields; outreach endpoints require the new tables.
+2. Configure the required Supabase variables in Vercel's encrypted server environment. Keep the service role key server-only.
+3. Configure `OUTREACH_ADMIN_TOKEN`, `OUTREACH_WEBHOOK_SECRET`, and `CRON_SECRET` as server-only secrets. The admin and webhook tokens must be at least 32 characters.
+4. Add `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` only if AI draft generation is wanted.
+5. Keep outreach dry-run mode until an email provider, mailbox, and sender domain are selected and a provider adapter is added.
+6. Confirm the deployment plan supports the configured one-minute Vercel Cron schedule or provide another scheduler. The cron endpoint processes one queued email at a time and does not send while the dry-run adapter is active.
 
-Verify npm ci, npm run build, input validation, an actual discovery request, enrichment, CSV export and small-phone layout. External OSM/websites can be unavailable or rate-limited.
+The site can build without Supabase credentials, but database-backed actions will not work until configuration and migrations are applied. See [OUTREACH_SETUP.md](OUTREACH_SETUP.md) for details.

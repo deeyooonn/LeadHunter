@@ -87,6 +87,12 @@ export const BUSINESS_TYPES: BusinessTypeOption[] = [
     description: 'Veterinary clinics, pet grooming, pet shops',
   },
   {
+    id: 'technology',
+    name: 'Technology & Electronics',
+    icon: '💻',
+    description: 'IT offices, computer and electronics shops, phone stores, repairs',
+  },
+  {
     id: 'all',
     name: 'All Business Categories',
     icon: '🌐',

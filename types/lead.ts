@@ -7,10 +7,15 @@ export interface Lead {
   place_id: string;
   business_name: string;
   address: string;
+  location_name: string | null;
+  business_category: string | null;
   phone: string | null;
   google_maps_url: string | null;
   website_url: string | null;
   email: string | null;
+  email_validation_status: 'valid' | 'invalid' | 'unverified';
+  email_validation_reason: string | null;
+  email_validated_at: string | null;
   facebook_url: string | null;
   instagram_url: string | null;
   website_status: WebsiteStatus;
@@ -30,6 +35,7 @@ export interface DiscoverRequest {
 export interface DiscoverResponse {
   leads: Lead[];
   error?: string;
+  warning?: string;
 }
 
 export interface EnrichRequest {
@@ -40,6 +46,8 @@ export interface EnrichRequest {
 export interface EnrichResponse {
   warning?: string;
   email: string | null;
+  email_validation_status: 'valid' | 'invalid' | 'unverified';
+  email_validation_reason: string | null;
   facebook_url: string | null;
   instagram_url: string | null;
   website_status: WebsiteStatus;

@@ -6,9 +6,11 @@ export function createDemoLeads(request: DiscoverRequest): Lead[] {
   return names.map((name, i) => ({
     id: `demo-${i + 1}`, place_id: `demo-${i + 1}`,
     business_name: `${name} ${request.businessType || 'Business'} (sample)`,
-    address: `Sample address ${i + 1}, ${area}`, phone: null, google_maps_url: null,
+    address: `Sample address ${i + 1}, ${area}`, location_name: request.city ?? request.province ?? null,
+    business_category: request.businessType ?? null, phone: null, google_maps_url: null,
     website_status: statuses[i], website_url: statuses[i] === 'CUSTOM_WEBSITE' ? `https://example.com/demo-${i + 1}` : null,
-    email: null, facebook_url: null, instagram_url: null, outreached: false,
+    email: null, email_validation_status: 'unverified', email_validation_reason: null,
+    email_validated_at: null, facebook_url: null, instagram_url: null, outreached: false,
     created_at: '2026-01-01T00:00:00.000Z',
   }));
 }

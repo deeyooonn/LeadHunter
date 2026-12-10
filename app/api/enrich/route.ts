@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as cheerio from 'cheerio';
 import type { WebsiteStatus, EnrichResponse } from '@/types/lead';
-
-const USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+import { choosePreferredEmail, validateEmailMx } from '@/lib/outreach-core';
+import { fetchPublicUrl, readBoundedText } from '@/lib/safe-url';
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 
@@ -11,25 +10,7 @@ const EMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
  * Fetch a URL with a timeout and User-Agent header
  */
 async function fetchWithTimeout(url: string, timeoutMs = 10000): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.5',
-        'Accept-Encoding': 'gzip, deflate',
-        Connection: 'keep-alive',
-      },
-      redirect: 'follow',
-    });
-    return response;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return fetchPublicUrl(url, { timeoutMs });
 }
 
 /**
@@ -44,18 +25,13 @@ function normalizeUrl(url: string): string {
  * Extract the first valid email from HTML using Cheerio + Regex
  */
 function extractEmail($: cheerio.CheerioAPI): string | null {
-  // Priority 1: mailto: links
-  const mailtoEmails: string[] = [];
+  const candidates: string[] = [];
+  // Prefer explicit mailto links, then contact areas, then the full page.
   $('a[href^="mailto:"]').each((_, el) => {
     const href = $(el).attr('href') ?? '';
     const email = href.replace('mailto:', '').split('?')[0].trim();
-    if (email && EMAIL_REGEX.test(email)) {
-      mailtoEmails.push(email);
-    }
-    EMAIL_REGEX.lastIndex = 0; // Reset regex state
+    if (email) candidates.push(email);
   });
-
-  if (mailtoEmails.length > 0) return mailtoEmails[0];
 
   // Priority 2: Scan footer / contact sections for plain-text email patterns
   const sectionsToSearch = [
@@ -73,26 +49,15 @@ function extractEmail($: cheerio.CheerioAPI): string | null {
     const text = $(selector).text();
     if (text) {
       const matches = text.match(EMAIL_REGEX);
-      if (matches && matches.length > 0) return matches[0];
+      if (matches?.length) candidates.push(...matches);
     }
   }
 
   // Priority 3: Full body scan as last resort (grab first email found)
   const bodyText = $('body').text();
   const bodyMatches = bodyText.match(EMAIL_REGEX);
-  if (bodyMatches && bodyMatches.length > 0) {
-    // Filter out common false positives
-    const filtered = bodyMatches.filter(
-      (email) =>
-        !email.includes('example.com') &&
-        !email.includes('sentry.io') &&
-        !email.endsWith('.png') &&
-        !email.endsWith('.jpg')
-    );
-    return filtered[0] ?? null;
-  }
-
-  return null;
+  if (bodyMatches?.length) candidates.push(...bodyMatches);
+  return choosePreferredEmail(candidates);
 }
 
 /**
@@ -155,16 +120,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const finish = async (result: EnrichResponse) => {
+    const finish = async (result: EnrichResponse, suppressionEmail?: string) => {
       try {
         const { supabaseServer } = await import('@/lib/supabase');
         const { error } = await supabaseServer.from('leads').update({
           email: result.email,
+          email_validation_status: result.email_validation_status,
+          email_validation_reason: result.email_validation_reason,
+          email_validated_at: result.email ? new Date().toISOString() : null,
           facebook_url: result.facebook_url,
           instagram_url: result.instagram_url,
           website_status: result.website_status,
         }).eq('id', lead_id);
-        if (!error) return NextResponse.json(result);
+        if (!error) {
+          if (result.email_validation_status === 'invalid' && suppressionEmail) {
+            await supabaseServer.from('outreach_suppressions').upsert({ email: suppressionEmail.toLowerCase(), reason: 'invalid', source: 'website_enrichment' }, { onConflict: 'email' });
+          }
+          return NextResponse.json(result);
+        }
       } catch {
         // Preserve actual website results when optional storage is unavailable.
       }
@@ -188,6 +161,8 @@ export async function POST(request: NextRequest) {
 
         const result: EnrichResponse = {
           email: null,
+          email_validation_status: 'unverified',
+          email_validation_reason: null,
           facebook_url: null,
           instagram_url: null,
           website_status,
@@ -195,7 +170,7 @@ export async function POST(request: NextRequest) {
         return finish(result);
       }
 
-      html = await response.text();
+      html = await readBoundedText(response);
     } catch (fetchError) {
       // Network error, timeout, etc.
       const message =
@@ -206,6 +181,8 @@ export async function POST(request: NextRequest) {
 
       const result: EnrichResponse = {
         email: null,
+        email_validation_status: 'unverified',
+        email_validation_reason: null,
         facebook_url: null,
         instagram_url: null,
         website_status,
@@ -217,19 +194,23 @@ export async function POST(request: NextRequest) {
     // ── Parse with Cheerio ────────────────────────────────────────────────────
     const $ = cheerio.load(html);
 
-    const email = extractEmail($);
+    const extractedEmail = extractEmail($);
+    const emailCheck = extractedEmail ? await validateEmailMx(extractedEmail) : null;
+    const email = emailCheck?.valid ? emailCheck.email : null;
     const { facebook_url, instagram_url } = extractSocialLinks($);
 
     // ── Update the lead in Supabase ───────────────────────────────────────────
 
     const result: EnrichResponse = {
       email,
+      email_validation_status: emailCheck?.valid ? 'valid' : emailCheck?.reason === 'mx_lookup_failed' ? 'unverified' : emailCheck ? 'invalid' : 'unverified',
+      email_validation_reason: emailCheck?.reason ?? null,
       facebook_url,
       instagram_url,
       website_status,
     };
 
-    return finish(result);
+    return finish(result, emailCheck && !emailCheck.valid && emailCheck.reason !== 'mx_lookup_failed' ? emailCheck.email : undefined);
   } catch (err) {
     console.error('[enrich] Unexpected error:', err);
     return NextResponse.json(

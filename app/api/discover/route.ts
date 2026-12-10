@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Lead, LeadInsert, WebsiteStatus, DiscoverRequest } from '@/types/lead';
+import { getTechnologyOverpassFilters } from '@/lib/technology';
+import { requireGeocodeResult } from '@/lib/location-resolution';
 
 // ─── Nominatim Types ──────────────────────────────────────────────────────────
 
@@ -52,7 +54,6 @@ const OVERPASS_MIRRORS = [
 
 // ─── Bulacan fallback bounding box ───────────────────────────────────────────
 // [south, north, west, east]
-const BULACAN_BBOX: [number, number, number, number] = [14.6500, 15.2000, 120.6500, 121.2000];
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -113,19 +114,8 @@ async function geocodeQuery(
     signal: AbortSignal.timeout(8000),
   });
 
-  if (!response.ok) {
-    console.warn(`[discover] Nominatim returned ${response.status} — falling back to Bulacan bbox`);
-    return { bbox: BULACAN_BBOX, displayName: 'Bulacan, Philippines', areaId: 3601504656 };
-  }
-
-  const results = (await response.json()) as NominatimResult[];
-
-  if (!results || results.length === 0) {
-    console.warn(`[discover] Nominatim: no results for "${searchQuery}" — falling back to Bulacan bbox`);
-    return { bbox: BULACAN_BBOX, displayName: 'Bulacan, Philippines', areaId: 3601504656 };
-  }
-
-  const first = results[0];
+  const results = response.ok ? await response.json() as NominatimResult[] : [];
+  const first = requireGeocodeResult(response.ok, results, searchQuery);
   const [south, north, west, east] = first.boundingbox.map(Number) as [number, number, number, number];
 
   // In OpenStreetMap, relation areas are offset by 3,600,000,000 and ways by 2,400,000,000
@@ -234,6 +224,10 @@ function buildOverpassQuery(
       ];
       break;
 
+    case 'technology':
+      filters = getTechnologyOverpassFilters(spatialFilter);
+      break;
+
     case 'all':
     default:
       filters = [
@@ -257,7 +251,6 @@ async function queryOverpass(
   businessType?: string,
   areaId?: number
 ): Promise<OsmElement[]> {
-  const [south, north, west, east] = bbox;
   const overpassQuery = buildOverpassQuery(bbox, businessType, areaId);
 
   console.log(
@@ -312,7 +305,7 @@ async function queryOverpass(
 
 // ─── Step 3: Map OSM → Lead schema ────────────────────────────────────────────
 
-function mapElementsToLeads(elements: OsmElement[], fallbackArea: string): LeadInsert[] {
+function mapElementsToLeads(elements: OsmElement[], fallbackArea: string, locationName: string | null): LeadInsert[] {
   const seen = new Set<string>();
   const leads: LeadInsert[] = [];
 
@@ -345,10 +338,15 @@ function mapElementsToLeads(elements: OsmElement[], fallbackArea: string): LeadI
       place_id: placeId,
       business_name: businessName,
       address,
+      location_name: locationName,
+      business_category: tags.amenity ?? tags.shop ?? tags.office ?? tags.craft ?? tags.healthcare ?? tags.leisure ?? tags.tourism ?? null,
       phone: phone ?? null,
       google_maps_url: googleMapsUrl,
       website_url: websiteUrl,
       email: null,
+      email_validation_status: 'unverified',
+      email_validation_reason: null,
+      email_validated_at: null,
       facebook_url: null,
       instagram_url: null,
       website_status: determineWebsiteStatus(websiteUrl),
@@ -374,6 +372,7 @@ export async function POST(request: NextRequest) {
 
     // Determine query location string for Nominatim
     let locationTarget = '';
+    let locationName: string | null = null;
 
     if (searchQuery && searchQuery.trim()) {
       locationTarget = searchQuery.trim();
@@ -384,6 +383,7 @@ export async function POST(request: NextRequest) {
       locationTarget = isAllCities || !cleanCity
         ? `${cleanProvince}, Philippines`
         : `${cleanCity}, ${cleanProvince}, Philippines`;
+      locationName = isAllCities || !cleanCity ? cleanProvince : cleanCity;
     }
 
     if (!locationTarget) {
@@ -414,7 +414,7 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Step 3: Map elements → lead rows ─────────────────────────────────────
-    const leadsToInsert = mapElementsToLeads(elements, displayName);
+    const leadsToInsert = mapElementsToLeads(elements, displayName, locationName);
 
     if (leadsToInsert.length === 0) {
       return NextResponse.json({

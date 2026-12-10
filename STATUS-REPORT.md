@@ -1,8 +1,10 @@
 # LeadHunter — GitHub Connection & Project Status
 
-**Report date:** 2026-10-10  
-**Repository:** [deeyooonn/Client-Scrapper](https://github.com/deeyooonn/Client-Scrapper)  
+**Report date:** 2026-10-10
+**Repository:** [deeyooonn/LeadHunter](https://github.com/deeyooonn/LeadHunter)
 **Local branch:** `main`
+
+> Historical snapshot from 2026-10-10. It predates the current source, database policy repair, outreach work, and UI refresh. Use `README.md`, `DEPLOYMENT.md`, and `OUTREACH_SETUP.md` for current project behavior. The current local changes are uncommitted and not deployed.
 
 ## Executive summary
 

@@ -1,23 +1,16 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
 import './globals.css';
 
-const inter = Inter({
-  subsets: ['latin'],
-  variable: '--font-inter',
-  display: 'swap',
-});
-
-export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#08080f' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#0a0a0a' };
 
 export const metadata: Metadata = {
   title: 'LeadHunter — Local Business Lead Generator',
   description:
-    'Search for local businesses, extract contact info, and discover leads with the Google Places API and intelligent web scraping.',
-  keywords: ['lead generation', 'local business', 'web scraping', 'Google Places', 'email finder'],
+    'Search for local businesses through OpenStreetMap, check public website contact details, and review leads.',
+  keywords: ['lead research', 'local business', 'OpenStreetMap', 'website contact details'],
   openGraph: {
     title: 'LeadHunter — Local Business Lead Generator',
-    description: 'Find local business leads instantly with smart scraping.',
+    description: 'Research local businesses using OpenStreetMap and public business websites.',
     type: 'website',
   },
 };
@@ -28,7 +21,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en">
       <body className="font-sans antialiased">{children}</body>
     </html>
   );
