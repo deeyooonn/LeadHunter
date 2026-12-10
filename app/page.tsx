@@ -35,7 +35,7 @@ function safeCell(value: string | null | undefined) {
 
 function exportToCSV(leads: Lead[]) {
   const headers = ['Business Name', 'Address', 'Category', 'Phone', 'Website Status', 'Website URL', 'Email', 'Email Validation', 'Facebook', 'Instagram', 'Map'];
-  const rows = leads.map((lead) => [
+  const rows = sortLeadsAZ(leads).map((lead) => [
     lead.business_name, lead.address, lead.business_category, lead.phone, lead.website_status,
     lead.website_url, lead.email, lead.email_validation_status, lead.facebook_url, lead.instagram_url, lead.google_maps_url,
   ].map(safeCell).join(','));
@@ -46,6 +46,13 @@ function exportToCSV(leads: Lead[]) {
   link.download = `leadhunter-${new Date().toISOString().slice(0, 10)}.csv`;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+function sortLeadsAZ(leads: Lead[]) {
+  return [...leads].sort((a, b) =>
+    a.business_name.localeCompare(b.business_name, undefined, { sensitivity: 'base', numeric: true }) ||
+    a.id.localeCompare(b.id),
+  );
 }
 
 function CopyButton({ value }: { value: string }) {
@@ -94,14 +101,14 @@ export default function Dashboard() {
   const [editDrafts, setEditDrafts] = useState<Record<string, { subject: string; body: string }>>({});
 
   const cities = useMemo(() => PROVINCES_DATA.find((item) => item.name === province)?.cities ?? [], [province]);
-  const filteredLeads = useMemo(() => leads.filter((lead) => {
+  const filteredLeads = useMemo(() => sortLeadsAZ(leads.filter((lead) => {
     if (statusFilter !== 'ALL' && lead.website_status !== statusFilter) return false;
     if (validatedOnly && (lead.email_validation_status !== 'valid' || !lead.email)) return false;
     const term = tableSearch.trim().toLowerCase();
     if (!term) return true;
     return [lead.business_name, lead.address, lead.phone, lead.email, lead.business_category]
       .some((value) => value?.toLowerCase().includes(term));
-  }), [leads, statusFilter, tableSearch, validatedOnly]);
+  })), [leads, statusFilter, tableSearch, validatedOnly]);
 
   useEffect(() => {
     const token = sessionStorage.getItem('leadhunter-outreach-token') ?? '';
@@ -145,8 +152,8 @@ export default function Dashboard() {
         : { searchQuery: freeformQuery.trim() };
       if (searchMode === 'freeform' && !payload.searchQuery) throw new Error('Enter a location to search.');
       const response = await fetch('/api/discover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status})`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status}). Please try again.`);
       setLeads(data.leads ?? []); setNotice(data.warning ?? '');
       if (data.leads?.length) setToast(`${data.leads.length} businesses found`);
       else setToast(data.message ?? 'No businesses found for this search.');
@@ -159,7 +166,7 @@ export default function Dashboard() {
     setBusyIds((current) => new Set(current).add(lead.id));
     try {
       const response = await fetch('/api/enrich', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: lead.id, website_url: lead.website_url }) });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? 'Could not check this website.');
       setLeads((current) => current.map((item) => item.id === lead.id ? { ...item, ...data } : item));
       if (data.warning) setNotice(data.warning);
@@ -342,8 +349,8 @@ export default function Dashboard() {
               </div>
             </div>
             <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-4 sm:p-5">
-              <h2 className="text-sm font-medium">Private access</h2><p className="mt-1 text-xs leading-5 text-neutral-500">Enter the server-configured access token. It stays in this browser tab and is never stored in source.</p>
-              <form className="mt-4 flex gap-2" onSubmit={(event) => { event.preventDefault(); saveToken(); }}><input type="password" className={inputClass} value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} placeholder={adminToken ? 'Access is configured for this session' : 'Outreach access token'} /><button className={primaryClass} type="submit">{adminToken ? 'Replace' : 'Unlock'}</button></form>
+              <h2 className="text-sm font-medium">Private access</h2><p className="mt-1 text-xs leading-5 text-neutral-500">This is the private Outreach admin token supplied by the site owner. It unlocks draft and suppression tools only; business discovery does not need it. Do not enter a Supabase or AI provider key.</p>
+              <form className="mt-4 flex gap-2" onSubmit={(event) => { event.preventDefault(); saveToken(); }}><input type="password" className={inputClass} value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} placeholder={adminToken ? 'Outreach access is configured for this session' : 'Outreach admin token'} /><button className={primaryClass} type="submit">{adminToken ? 'Replace' : 'Unlock'}</button></form>
               {adminToken && <button className="mt-3 text-xs text-neutral-600 hover:text-neutral-300" onClick={() => { sessionStorage.removeItem('leadhunter-outreach-token'); setAdminToken(''); setDrafts([]); }}>Lock this session</button>}
             </div>
           </section>

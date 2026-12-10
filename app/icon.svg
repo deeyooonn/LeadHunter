@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>LeadHunter</title><rect width="64" height="64" rx="13" fill="#13131f"/><circle cx="29" cy="29" r="19" fill="#6554f7"/><circle cx="29" cy="29" r="12" fill="none" stroke="#edeaff" stroke-width="3"/><circle cx="29" cy="29" r="4" fill="#edeaff"/><path d="m43 43 12 12" stroke="#a598ff" stroke-width="6" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>LeadHunter</title>
+  <rect width="64" height="64" rx="14" fill="#0a0a0a"/>
+  <circle cx="28" cy="28" r="18" fill="none" stroke="#a3a3a3" stroke-width="5"/>
+  <circle cx="28" cy="28" r="7" fill="none" stroke="#737373" stroke-width="4"/>
+  <path d="m41 41 13 13" fill="none" stroke="#a3a3a3" stroke-linecap="round" stroke-width="6"/>
+</svg>

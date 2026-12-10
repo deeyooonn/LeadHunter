@@ -3,6 +3,8 @@ import type { Lead, LeadInsert, WebsiteStatus, DiscoverRequest } from '@/types/l
 import { getTechnologyOverpassFilters } from '@/lib/technology';
 import { requireGeocodeResult } from '@/lib/location-resolution';
 
+export const maxDuration = 60;
+
 // ─── Nominatim Types ──────────────────────────────────────────────────────────
 
 interface NominatimResult {
@@ -51,6 +53,13 @@ const OVERPASS_MIRRORS = [
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
+
+class OverpassUnavailableError extends Error {
+  constructor() {
+    super('OpenStreetMap search is temporarily busy. Try again shortly or choose a more specific city.');
+    this.name = 'OverpassUnavailableError';
+  }
+}
 
 // ─── Bulacan fallback bounding box ───────────────────────────────────────────
 // [south, north, west, east]
@@ -267,10 +276,11 @@ async function queryOverpass(
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
           'User-Agent': 'LeadHunter/1.0 (local-lead-generation-tool)',
         },
         body: `data=${encodeURIComponent(overpassQuery)}`,
-        signal: AbortSignal.timeout(18000), // 18s per mirror
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!response.ok) {
@@ -282,8 +292,24 @@ async function queryOverpass(
         continue;
       }
 
-      const data = (await response.json()) as OverpassResponse;
-      const elements = data.elements ?? [];
+      const responseBody = await response.text();
+      let data: OverpassResponse;
+      try {
+        data = JSON.parse(responseBody) as OverpassResponse;
+      } catch {
+        const contentType = response.headers.get('content-type') ?? 'unknown content type';
+        console.warn(`[discover] Mirror ${mirror} returned non-JSON data (${contentType}). Failing over...`);
+        lastError = new Error(`Overpass mirror returned non-JSON data (${contentType})`);
+        continue;
+      }
+
+      if (!data || !Array.isArray(data.elements)) {
+        console.warn(`[discover] Mirror ${mirror} returned an invalid response shape. Failing over...`);
+        lastError = new Error('Overpass mirror returned an invalid response shape');
+        continue;
+      }
+
+      const elements = data.elements;
 
       console.log(`[discover] Overpass mirror ${mirror} returned ${elements.length} raw elements`);
       return elements;
@@ -295,12 +321,8 @@ async function queryOverpass(
     }
   }
 
-  throw (
-    lastError ??
-    new Error(
-      'All OpenStreetMap Overpass servers are currently busy. Please try again in a few seconds or select a specific city/category.'
-    )
-  );
+  if (lastError) console.error(`[discover] All Overpass mirrors failed. Last error: ${lastError.message}`);
+  throw new OverpassUnavailableError();
 }
 
 // ─── Step 3: Map OSM → Lead schema ────────────────────────────────────────────
@@ -466,6 +488,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'An unexpected error occurred';
     console.error('[discover] Unhandled error:', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    const unavailable = err instanceof OverpassUnavailableError;
+    return NextResponse.json({ error: message }, { status: unavailable ? 503 : 500 });
   }
 }
