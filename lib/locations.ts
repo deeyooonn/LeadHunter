@@ -100,7 +100,7 @@ export const BUSINESS_TYPES: BusinessTypeOption[] = [
   },
 ];
 
-export const PROVINCES_DATA: ProvinceOption[] = [
+const PROVINCE_DATA: ProvinceOption[] = [
   {
     name: 'Metro Manila (NCR)',
     cities: [
@@ -2030,3 +2030,12 @@ export const PROVINCES_DATA: ProvinceOption[] = [
     ],
   },
 ];
+
+export const PROVINCES_DATA: ProvinceOption[] = PROVINCE_DATA.map((province) => {
+  const allPlaces = province.cities.filter((city) => city.startsWith('All '));
+  const specificPlaces = province.cities
+    .filter((city) => !city.startsWith('All '))
+    .sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }));
+
+  return { ...province, cities: [...allPlaces, ...specificPlaces] };
+});
