@@ -109,6 +109,18 @@ export default function Dashboard() {
     return [lead.business_name, lead.address, lead.phone, lead.email, lead.business_category]
       .some((value) => value?.toLowerCase().includes(term));
   })), [leads, statusFilter, tableSearch, validatedOnly]);
+  const hasValidatedLeads = leads.some((lead) => lead.email_validation_status === 'valid' && Boolean(lead.email));
+  const emptyResultsMessage = searching
+    ? 'Searching OpenStreetMap…'
+    : error
+      ? 'No results are available because this search did not finish.'
+      : !hasSearched
+        ? 'Choose a place and business type to begin.'
+        : leads.length === 0
+          ? 'No businesses were found for this search.'
+          : validatedOnly && !hasValidatedLeads
+            ? 'No leads have validated emails yet. Turn off this filter to see all leads; email checks need a website.'
+            : 'No results match these filters.';
 
   useEffect(() => {
     const token = sessionStorage.getItem('leadhunter-outreach-token') ?? '';
@@ -145,12 +157,22 @@ export default function Dashboard() {
   useEffect(() => { void loadOutreach(); }, [loadOutreach]);
 
   const search = async () => {
-    setSearching(true); setError(''); setNotice(''); setHasSearched(true);
+    if (searching) return;
+    if (searchMode === 'freeform' && !freeformQuery.trim()) {
+      setError('Enter a location to search.');
+      return;
+    }
+
+    setSearching(true);
+    setError('');
+    setNotice('');
+    setToast('');
+    setLeads([]);
+    setHasSearched(true);
     try {
       const payload: DiscoverRequest = searchMode === 'dropdown'
         ? { province, city: city.startsWith('All ') ? '' : city, businessType }
         : { searchQuery: freeformQuery.trim() };
-      if (searchMode === 'freeform' && !payload.searchQuery) throw new Error('Enter a location to search.');
       const response = await fetch('/api/discover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status}). Please try again.`);
@@ -268,7 +290,7 @@ export default function Dashboard() {
         {section === 'discovery' ? <>
           <section className="mt-7 rounded-xl border border-neutral-800 bg-neutral-900/50 p-4 sm:p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-sm font-medium text-neutral-100">Find local businesses</h2><p className="mt-1 text-xs text-neutral-500">Search OpenStreetMap. Results may be incomplete.</p></div>
+              <div><h2 className="text-sm font-medium text-neutral-100">Find local businesses</h2><p className="mt-1 text-xs text-neutral-500">Search OpenStreetMap. Choose a city and business type to keep searches focused.</p></div>
               <div className="flex rounded-md border border-neutral-800 bg-neutral-950 p-1">
                 <button onClick={() => setSearchMode('dropdown')} className={`rounded px-2.5 py-1.5 text-xs ${searchMode === 'dropdown' ? 'bg-neutral-800 text-neutral-100' : 'text-neutral-500'}`}>Browse</button>
                 <button onClick={() => setSearchMode('freeform')} className={`rounded px-2.5 py-1.5 text-xs ${searchMode === 'freeform' ? 'bg-neutral-800 text-neutral-100' : 'text-neutral-500'}`}>Custom location</button>
@@ -331,7 +353,7 @@ export default function Dashboard() {
                         {lead.email_validation_status === 'valid' && <button className={`${buttonClass} min-h-8 px-2.5 py-1 text-xs`} onClick={() => void generateDraft(lead.id)} disabled={!adminToken}><Sparkles size={13} />Draft</button>}
                       </div></td>
                     </tr>)}
-                    {!filteredLeads.length && <tr><td colSpan={5} className="px-6 py-14 text-center text-sm text-neutral-600">{hasSearched ? 'No results match these filters.' : 'Choose a place and business type to begin.'}</td></tr>}
+                    {!filteredLeads.length && <tr><td colSpan={5} className="px-6 py-14 text-center text-sm text-neutral-600">{emptyResultsMessage}</td></tr>}
                   </tbody>
                 </table>
               </div>

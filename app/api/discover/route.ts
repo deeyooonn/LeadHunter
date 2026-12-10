@@ -48,15 +48,17 @@ interface OverpassResponse {
 
 // Public Overpass API servers for automatic failover/load balancing
 const OVERPASS_MIRRORS = [
-  'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+  // Recent production requests show this mirror returning usable results more
+  // often than the others, so try it before spending time on fallbacks.
   'https://ovp.dresel.systems/api-as/interpreter',
+  'https://maps.vk.com/osm/tools/overpass/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
 ];
 
 class OverpassUnavailableError extends Error {
   constructor() {
-    super('OpenStreetMap search servers are busy right now. Please try again in a few minutes.');
+    super('OpenStreetMap could not complete this search. Try a specific city or municipality, or retry in a few minutes.');
     this.name = 'OverpassUnavailableError';
   }
 }
