@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, Search, MapPin, Check, Copy, Loader2, RefreshCw, Sparkles, ShieldCheck, Inbox, X, ArrowUpRight } from 'lucide-react';
-import { BUSINESS_TYPES, PROVINCES_DATA } from '@/lib/locations';
+import { PILOT_STATE, US_NICHES } from '@/lib/us-discovery';
 import type { DiscoverRequest, Lead, WebsiteStatus } from '@/types/lead';
 
 type Section = 'discovery' | 'outreach';
@@ -34,10 +34,10 @@ function safeCell(value: string | null | undefined) {
 }
 
 function exportToCSV(leads: Lead[]) {
-  const headers = ['Business Name', 'Address', 'Category', 'Phone', 'Website Status', 'Website URL', 'Email', 'Email Validation', 'Facebook', 'Instagram', 'Map'];
+  const headers = ['Business Name', 'Address', 'Category', 'Phone', 'Website Status', 'Website URL', 'Email', 'Email Validation', 'Facebook', 'Instagram', 'Map', 'Priority', 'Opportunity Score', 'Audit Findings', 'Suggested Services', 'Checked At'];
   const rows = sortLeadsAZ(leads).map((lead) => [
     lead.business_name, lead.address, lead.business_category, lead.phone, lead.website_status,
-    lead.website_url, lead.email, lead.email_validation_status, lead.facebook_url, lead.instagram_url, lead.google_maps_url,
+    lead.website_url, lead.email, lead.email_validation_status, lead.facebook_url, lead.instagram_url, lead.google_maps_url, lead.website_audit?.priority, String(lead.website_audit?.score ?? ''), lead.website_audit?.findings.map(f=>f.evidence).join(' | '), lead.website_audit?.findings.map(f=>f.recommendation).join(' | '), lead.website_audit?.checked_at,
   ].map(safeCell).join(','));
   const blob = new Blob(['\uFEFF', [headers.map(safeCell).join(','), ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -50,6 +50,7 @@ function exportToCSV(leads: Lead[]) {
 
 function sortLeadsAZ(leads: Lead[]) {
   return [...leads].sort((a, b) =>
+    (b.website_audit?.score ?? -1) - (a.website_audit?.score ?? -1) ||
     a.business_name.localeCompare(b.business_name, undefined, { sensitivity: 'base', numeric: true }) ||
     a.id.localeCompare(b.id),
   );
@@ -68,11 +69,10 @@ function statusLabel(status: OutreachStatus) {
 
 export default function Dashboard() {
   const [section, setSection] = useState<Section>('discovery');
-  const [searchMode, setSearchMode] = useState<'dropdown' | 'freeform'>('dropdown');
-  const [province, setProvince] = useState('Bulacan');
-  const [city, setCity] = useState('All Cities & Municipalities');
-  const [businessType, setBusinessType] = useState('salons');
-  const [freeformQuery, setFreeformQuery] = useState('');
+  const [city, setCity] = useState(PILOT_STATE.cities[0]);
+  const [lightTheme, setLightTheme] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState('ALL');
+  const [businessType, setBusinessType] = useState('all');
   const [tableSearch, setTableSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | WebsiteStatus>('ALL');
   const [validatedOnly, setValidatedOnly] = useState(false);
@@ -100,15 +100,15 @@ export default function Dashboard() {
   const [manualSuppression, setManualSuppression] = useState('');
   const [editDrafts, setEditDrafts] = useState<Record<string, { subject: string; body: string }>>({});
 
-  const cities = useMemo(() => PROVINCES_DATA.find((item) => item.name === province)?.cities ?? [], [province]);
   const filteredLeads = useMemo(() => sortLeadsAZ(leads.filter((lead) => {
+    if (priorityFilter !== 'ALL' && (lead.website_audit?.priority ?? 'unchecked') !== priorityFilter) return false;
     if (statusFilter !== 'ALL' && lead.website_status !== statusFilter) return false;
     if (validatedOnly && (lead.email_validation_status !== 'valid' || !lead.email)) return false;
     const term = tableSearch.trim().toLowerCase();
     if (!term) return true;
     return [lead.business_name, lead.address, lead.phone, lead.email, lead.business_category]
       .some((value) => value?.toLowerCase().includes(term));
-  })), [leads, statusFilter, tableSearch, validatedOnly]);
+  })), [leads, statusFilter, tableSearch, validatedOnly, priorityFilter]);
   const hasValidatedLeads = leads.some((lead) => lead.email_validation_status === 'valid' && Boolean(lead.email));
   const emptyResultsMessage = searching
     ? 'Searching OpenStreetMap…'
@@ -123,6 +123,7 @@ export default function Dashboard() {
             : 'No results match these filters.';
 
   useEffect(() => {
+    setLightTheme(localStorage.getItem('leadhunter-theme') === 'light');
     const token = sessionStorage.getItem('leadhunter-outreach-token') ?? '';
     setAdminToken(token);
     setSenderName(sessionStorage.getItem('leadhunter-sender-name') ?? '');
@@ -158,11 +159,6 @@ export default function Dashboard() {
 
   const search = async () => {
     if (searching) return;
-    if (searchMode === 'freeform' && !freeformQuery.trim()) {
-      setError('Enter a location to search.');
-      return;
-    }
-
     setSearching(true);
     setError('');
     setNotice('');
@@ -170,9 +166,7 @@ export default function Dashboard() {
     setLeads([]);
     setHasSearched(true);
     try {
-      const payload: DiscoverRequest = searchMode === 'dropdown'
-        ? { province, city: city.startsWith('All ') ? '' : city, businessType }
-        : { searchQuery: freeformQuery.trim() };
+      const payload: DiscoverRequest = {state:PILOT_STATE.name, city, businessType};
       const response = await fetch('/api/discover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status}). Please try again.`);
@@ -184,13 +178,14 @@ export default function Dashboard() {
   };
 
   const enrichOne = async (lead: Lead) => {
-    if (!lead.website_url || busyIds.has(lead.id)) return;
+    const auditUrl=lead.website_url ?? lead.facebook_url ?? lead.instagram_url;
+    if (!auditUrl || busyIds.has(lead.id)) return;
     setBusyIds((current) => new Set(current).add(lead.id));
     try {
-      const response = await fetch('/api/enrich', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: lead.id, website_url: lead.website_url }) });
+      const response = await fetch('/api/enrich', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: lead.id, website_url: auditUrl }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? 'Could not check this website.');
-      setLeads((current) => current.map((item) => item.id === lead.id ? { ...item, ...data } : item));
+      setLeads((current) => current.map((item) => item.id === lead.id ? { ...item, ...data, email:data.email ?? item.email, facebook_url:data.facebook_url ?? item.facebook_url, instagram_url:data.instagram_url ?? item.instagram_url, email_validation_status:data.email ? data.email_validation_status : item.email_validation_status } : item));
       if (data.warning) setNotice(data.warning);
       setToast(data.email ? `Usable address checked for ${lead.business_name}` : `Checked ${lead.business_name}; no validated email found`);
     } catch (err) { setToast(err instanceof Error ? err.message : 'Enrichment failed.'); }
@@ -198,7 +193,7 @@ export default function Dashboard() {
   };
 
   const enrichAll = async () => {
-    const remaining = leads.filter((lead) => lead.website_url && lead.website_status === 'CUSTOM_WEBSITE' && lead.email_validation_status !== 'valid');
+    const remaining = leads.filter((lead) => (lead.website_url || lead.facebook_url || lead.instagram_url) && !lead.website_audit);
     if (!remaining.length) { setToast('No websites need checking.'); return; }
     setEnriching(true); setEnrichProgress({ current: 0, total: remaining.length });
     for (const lead of remaining) {
@@ -271,7 +266,7 @@ export default function Dashboard() {
   const statCount = (predicate: (lead: Lead) => boolean) => leads.filter(predicate).length;
 
   return (
-    <main className="min-h-screen bg-neutral-950 text-neutral-100">
+    <main data-theme={lightTheme ? 'light' : 'dark'} className="min-h-screen bg-neutral-950 text-neutral-100">
       <div className="mx-auto max-w-6xl px-4 pb-16 pt-7 sm:px-6 lg:px-8">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-800 pb-6">
           <div>
@@ -279,7 +274,7 @@ export default function Dashboard() {
               <span className="grid h-9 w-9 place-items-center rounded-xl border border-neutral-700 bg-neutral-900 text-neutral-300"><MapPin size={17} /></span>
               <h1 className="text-xl font-semibold tracking-tight">LeadHunter</h1>
             </div>
-            <p className="mt-2 text-sm text-neutral-500">A quieter workspace for local business research.</p>
+            <p className="mt-2 text-sm text-neutral-500">US website opportunities, one city at a time.</p>
           </div>
           <div className="flex rounded-lg border border-neutral-800 bg-neutral-900 p-1" role="tablist" aria-label="Workspace section">
             <button role="tab" aria-selected={section === 'discovery'} onClick={() => setSection('discovery')} className={`rounded-md px-3 py-2 text-sm ${section === 'discovery' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'}`}>Discovery</button>
@@ -290,23 +285,16 @@ export default function Dashboard() {
         {section === 'discovery' ? <>
           <section className="mt-7 rounded-xl border border-neutral-800 bg-neutral-900/50 p-4 sm:p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-sm font-medium text-neutral-100">Find local businesses</h2><p className="mt-1 text-xs text-neutral-500">Search OpenStreetMap. Choose a city and business type to keep searches focused.</p></div>
-              <div className="flex rounded-md border border-neutral-800 bg-neutral-950 p-1">
-                <button onClick={() => setSearchMode('dropdown')} className={`rounded px-2.5 py-1.5 text-xs ${searchMode === 'dropdown' ? 'bg-neutral-800 text-neutral-100' : 'text-neutral-500'}`}>Browse</button>
-                <button onClick={() => setSearchMode('freeform')} className={`rounded px-2.5 py-1.5 text-xs ${searchMode === 'freeform' ? 'bg-neutral-800 text-neutral-100' : 'text-neutral-500'}`}>Custom location</button>
-              </div>
+              <div><h2 className="text-sm font-medium text-neutral-100">Iowa pilot</h2><p className="mt-1 text-xs text-neutral-500">Discover businesses with a website or contact signal. Search each city separately.</p></div>
+              <button className={buttonClass} onClick={() => {const next=!lightTheme;setLightTheme(next);localStorage.setItem('leadhunter-theme',next ? 'light' : 'dark');}}>{lightTheme ? 'Dark mode' : 'Light mode'}</button>
             </div>
-            {searchMode === 'dropdown' ? <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr_auto]">
-              <label className="text-xs text-neutral-500">Province<select className={`${inputClass} mt-1.5`} value={province} onChange={(event) => { setProvince(event.target.value); setCity(PROVINCES_DATA.find((item) => item.name === event.target.value)?.cities[0] ?? ''); }}>
-                {PROVINCES_DATA.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-              </select></label>
-              <label className="text-xs text-neutral-500">City / municipality<select className={`${inputClass} mt-1.5`} value={city} onChange={(event) => setCity(event.target.value)}>{cities.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-              <label className="text-xs text-neutral-500">Business type<select className={`${inputClass} mt-1.5`} value={businessType} onChange={(event) => setBusinessType(event.target.value)}>{BUSINESS_TYPES.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-              <button className={`${primaryClass} self-end`} onClick={() => void search()} disabled={searching}><Search size={15} />{searching ? 'Searching…' : 'Search'}</button>
-            </div> : <div className="flex flex-col gap-3 sm:flex-row">
-              <label className="sr-only" htmlFor="location-query">Location query</label><input id="location-query" className={inputClass} placeholder="For example: cafés in Makati" value={freeformQuery} onChange={(event) => setFreeformQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void search()} />
-              <button className={primaryClass} onClick={() => void search()} disabled={searching}><Search size={15} />{searching ? 'Searching…' : 'Search'}</button>
-            </div>}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr_auto]">
+              <label className="text-xs text-neutral-500">State<input readOnly value={PILOT_STATE.name + ', USA'} className={`${inputClass} mt-1.5`} /></label>
+              <label className="text-xs text-neutral-500">City<select className={`${inputClass} mt-1.5`} value={city} onChange={event=>setCity(event.target.value)}>{PILOT_STATE.cities.map(item=><option key={item}>{item}</option>)}</select></label>
+              <label className="text-xs text-neutral-500">Business type<select className={`${inputClass} mt-1.5`} value={businessType} onChange={event=>setBusinessType(event.target.value)}>{US_NICHES.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <button className={`${primaryClass} self-end`} onClick={()=>void search()} disabled={searching || enriching}><Search size={15}/>{searching ? 'Searching...' : 'Search city'}</button>
+            </div>
+            <p className="mt-3 text-xs text-neutral-500">OSM coverage is incomplete. Business size, visual design, and mobile usability require manual review.</p>
           </section>
 
           {error && <p role="alert" className="mt-4 rounded-lg border border-neutral-700 bg-neutral-900 px-4 py-3 text-sm text-neutral-300">{error}</p>}
@@ -317,7 +305,7 @@ export default function Dashboard() {
             {[
               ['Businesses', leads.length], ['Websites', statCount((lead) => lead.website_status === 'CUSTOM_WEBSITE')],
               ['Validated emails', statCount((lead) => lead.email_validation_status === 'valid' && Boolean(lead.email))],
-              ['Social profiles', statCount((lead) => Boolean(lead.facebook_url || lead.instagram_url))],
+              ['High opportunity', statCount((lead) => lead.website_audit?.priority === 'high')],
             ].map(([label, value]) => <div key={label} className="rounded-lg border border-neutral-800 bg-neutral-900/40 px-4 py-3"><div className="text-lg font-medium text-neutral-100">{value}</div><div className="mt-1 text-xs text-neutral-500">{label}</div></div>)}
           </section>
 
@@ -326,40 +314,51 @@ export default function Dashboard() {
               <div><h2 className="text-sm font-medium">Results</h2><p className="mt-1 text-xs text-neutral-500">{filteredLeads.length} shown · {leads.length} found</p></div>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex min-h-10 items-center gap-2 rounded-lg border border-neutral-800 px-3 text-xs text-neutral-400"><input type="checkbox" checked={validatedOnly} onChange={(event) => setValidatedOnly(event.target.checked)} className="accent-neutral-300" />Validated email only</label>
-                <button className={buttonClass} onClick={() => void enrichAll()} disabled={enriching || !leads.length}><RefreshCw size={14} />{enriching ? `Checking ${enrichProgress.current}/${enrichProgress.total}` : 'Check websites'}</button>
+                <button className={buttonClass} onClick={() => void enrichAll()} disabled={enriching || searching || busyIds.size > 0 || !leads.length}><RefreshCw size={14} />{enriching ? `Checking ${enrichProgress.current}/${enrichProgress.total}` : 'Audit websites'}</button>
                 <button className={buttonClass} onClick={() => exportToCSV(leads)} disabled={!leads.length}><Download size={14} />Export CSV</button>
               </div>
             </div>
 
-            <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(220px,1fr)_auto]">
+            <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(180px,1fr)_auto_auto]">
               <label className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-600" /><input className={`${inputClass} pl-9`} value={tableSearch} onChange={(event) => setTableSearch(event.target.value)} placeholder="Filter by name, area or email" /></label>
-              <select className={`${inputClass} sm:w-48`} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'ALL' | WebsiteStatus)}>
-                <option value="ALL">All website statuses</option><option value="CUSTOM_WEBSITE">Has website</option><option value="NO_WEBSITE">No website</option><option value="FB_ONLY">Social page only</option><option value="DEAD_LINK">Could not reach site</option>
+              <select aria-label="Opportunity priority" className={`${inputClass} sm:w-48`} value={priorityFilter} onChange={event=>setPriorityFilter(event.target.value)}>
+                <option value="ALL">All priorities</option><option value="high">High opportunity</option><option value="medium">Medium opportunity</option><option value="low">Low opportunity</option><option value="review">Needs manual review</option><option value="unchecked">Not audited</option>
+              </select>
+              <select aria-label="Website status" className={`${inputClass} sm:w-48`} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'ALL' | WebsiteStatus)}>
+                <option value="ALL">All website statuses</option><option value="CUSTOM_WEBSITE">Has website</option><option value="NO_WEBSITE">No website</option><option value="FB_ONLY">Social page only</option><option value="DEAD_LINK">Broken listed URL</option>
               </select>
             </div>
 
             <div className="overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/30">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[760px] text-left text-sm">
-                  <thead className="border-b border-neutral-800 bg-neutral-900/70 text-[11px] uppercase tracking-wide text-neutral-500"><tr><th className="px-4 py-3 font-medium">Business</th><th className="px-4 py-3 font-medium">Contact</th><th className="px-4 py-3 font-medium">Website</th><th className="px-4 py-3 font-medium">Email check</th><th className="px-4 py-3 text-right font-medium">Actions</th></tr></thead>
+                  <thead className="border-b border-neutral-800 bg-neutral-900/70 text-[11px] uppercase tracking-wide text-neutral-500"><tr><th className="px-4 py-3 font-medium">Business</th><th className="px-4 py-3 font-medium">Contact</th><th className="px-4 py-3 font-medium">Website</th><th className="px-4 py-3 font-medium">Opportunity / suggested service</th><th className="px-4 py-3 font-medium">Email check</th><th className="px-4 py-3 text-right font-medium">Actions</th></tr></thead>
                   <tbody className="divide-y divide-neutral-800/70">
                     {filteredLeads.map((lead) => <tr key={lead.id} className="transition hover:bg-neutral-900/70">
                       <td className="max-w-[280px] px-4 py-3.5"><div className="truncate font-medium text-neutral-200">{lead.business_name}</div><div className="mt-1 truncate text-xs text-neutral-500">{lead.address}</div></td>
                       <td className="px-4 py-3.5"><div className="flex items-center gap-1 text-xs text-neutral-300">{lead.email ? <>{lead.email}<CopyButton value={lead.email} /></> : <span className="text-neutral-600">No email found</span>}</div><div className="mt-1 text-xs text-neutral-600">{lead.phone ?? 'No phone listed'}</div></td>
                       <td className="px-4 py-3.5">{lead.website_url ? <a className="inline-flex max-w-[160px] items-center gap-1 truncate text-xs text-neutral-400 hover:text-white" href={lead.website_url} target="_blank" rel="noreferrer">{lead.website_url.replace(/^https?:\/\//, '')}<ArrowUpRight size={12} /></a> : <span className="text-xs text-neutral-600">{lead.website_status === 'FB_ONLY' ? 'Social only' : 'None listed'}</span>}</td>
+                      <td className="min-w-[250px] max-w-[360px] px-4 py-3.5 text-xs">
+                        {lead.website_audit ? <details><summary className="cursor-pointer font-medium capitalize">{lead.website_audit.priority === 'review' ? 'Needs manual review' : `${lead.website_audit.priority} opportunity`} - {lead.website_audit.score}/100</summary>
+                          <p className="mt-2 text-neutral-500">Checked {new Date(lead.website_audit.checked_at).toLocaleString()}. Automated HTML signals, not a visual verdict.</p>
+                          {lead.website_audit.findings.length === 0 && <p className="mt-2">No issues found by these basic checks. Review in a browser before deciding on an offer.</p>}
+                          <ul className="mt-2 space-y-3">{lead.website_audit.findings.map(finding=><li key={finding.code}><p>{finding.evidence}</p><p className="mt-1 text-neutral-400">Suggested service: {finding.recommendation}</p><p className="mt-1 text-neutral-500">{finding.confidence === 'needs_review' ? 'Verify manually before outreach' : 'Observed at check time'}</p></li>)}</ul>
+                        </details> : <span className="text-neutral-500">{lead.website_status === 'NO_WEBSITE' ? 'Contact signal only; verify website availability manually.' : 'Not audited yet'}</span>}
+                      </td>
                       <td className="px-4 py-3.5">{lead.email_validation_status === 'valid' ? <span className="text-xs text-neutral-300"><ShieldCheck size={13} className="mr-1 inline" />MX checked</span> : <span className="text-xs text-neutral-600">{lead.email ? 'Not validated' : '—'}</span>}</td>
                       <td className="px-4 py-3.5 text-right"><div className="flex justify-end gap-2">
-                        {lead.website_url && lead.email_validation_status !== 'valid' && <button className={`${buttonClass} min-h-8 px-2.5 py-1 text-xs`} onClick={() => void enrichOne(lead)} disabled={busyIds.has(lead.id)}>{busyIds.has(lead.id) ? <Loader2 className="animate-spin" size={13} /> : 'Check'}</button>}
+                        {(lead.website_url || lead.facebook_url || lead.instagram_url) && <button className={`${buttonClass} min-h-8 px-2.5 py-1 text-xs`} onClick={() => void enrichOne(lead)} disabled={enriching || busyIds.has(lead.id)}>{busyIds.has(lead.id) ? <Loader2 className="animate-spin" size={13} /> : 'Audit'}</button>}
                         {lead.email_validation_status === 'valid' && <button className={`${buttonClass} min-h-8 px-2.5 py-1 text-xs`} onClick={() => void generateDraft(lead.id)} disabled={!adminToken}><Sparkles size={13} />Draft</button>}
                       </div></td>
                     </tr>)}
-                    {!filteredLeads.length && <tr><td colSpan={5} className="px-6 py-14 text-center text-sm text-neutral-600">{emptyResultsMessage}</td></tr>}
+                    {!filteredLeads.length && <tr><td colSpan={6} className="px-6 py-14 text-center text-sm text-neutral-600">{emptyResultsMessage}</td></tr>}
                   </tbody>
                 </table>
               </div>
             </div>
             {!adminToken && <p className="mt-3 text-xs text-neutral-600">Email drafting is available from Outreach after access is configured.</p>}
           </section>
+          <p className="mt-4 text-xs text-neutral-500">Business data: <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors (ODbL)</a>.</p>
         </> : <>
           <section className="mt-7 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.7fr)]">
             <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-4 sm:p-5">

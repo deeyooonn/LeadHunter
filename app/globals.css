@@ -45,3 +45,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* The dashboard uses one neutral palette; invert its surfaces and text for light mode. */
+[data-theme="light"] { color-scheme: light; background: #f5f5f5; color: #171717; }
+[data-theme="light"] .bg-neutral-950 { background-color: #ffffff; }
+[data-theme="light"] [class*="bg-neutral-900"], [data-theme="light"] .bg-neutral-800 { background-color: #f0f0f0; }
+[data-theme="light"] .bg-neutral-700 { background-color: #d4d4d4; }
+[data-theme="light"] [class*="border-neutral-"], [data-theme="light"] [class*="divide-neutral-"] > * + * { border-color: #d4d4d4; }
+[data-theme="light"] .text-neutral-100, [data-theme="light"] .text-neutral-200, [data-theme="light"] .text-neutral-300, [data-theme="light"] .text-white { color: #171717; }
+[data-theme="light"] .text-neutral-400, [data-theme="light"] .text-neutral-500, [data-theme="light"] .text-neutral-600 { color: #525252; }
+[data-theme="light"] .bg-neutral-100 { background-color: #171717; color: #ffffff; }
+[data-theme="light"] .bg-neutral-100:hover { background-color: #404040; }
+[data-theme="light"] [class*="hover:text-white"]:hover { color: #171717; }

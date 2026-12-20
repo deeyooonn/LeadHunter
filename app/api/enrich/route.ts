@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 import type { WebsiteStatus, EnrichResponse } from '@/types/lead';
 import { choosePreferredEmail, validateEmailMx } from '@/lib/outreach-core';
 import { fetchPublicUrl, readBoundedText } from '@/lib/safe-url';
+import { auditWebsite, isSocialUrl } from '@/lib/website-audit';
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 
@@ -123,14 +124,18 @@ export async function POST(request: NextRequest) {
     const finish = async (result: EnrichResponse, suppressionEmail?: string) => {
       try {
         const { supabaseServer } = await import('@/lib/supabase');
+        const existing = await supabaseServer.from('leads').select('website_url,facebook_url,instagram_url').eq('id',lead_id).maybeSingle();
+        const expected = existing.data?.website_url ?? existing.data?.facebook_url ?? existing.data?.instagram_url;
+        if (existing.error || !expected || normalizeUrl(expected) !== normalizeUrl(website_url)) {
+          return NextResponse.json({...result, warning:'Audit available for this session; no matching saved website was updated.'});
+        }
         const { error } = await supabaseServer.from('leads').update({
-          email: result.email,
-          email_validation_status: result.email_validation_status,
-          email_validation_reason: result.email_validation_reason,
-          email_validated_at: result.email ? new Date().toISOString() : null,
-          facebook_url: result.facebook_url,
-          instagram_url: result.instagram_url,
+          ...(result.email ? { email:result.email, email_validation_status:result.email_validation_status,
+            email_validation_reason:result.email_validation_reason, email_validated_at:new Date().toISOString() } : {}),
+          ...(result.facebook_url ? {facebook_url:result.facebook_url} : {}),
+          ...(result.instagram_url ? {instagram_url:result.instagram_url} : {}),
           website_status: result.website_status,
+          website_audit: result.website_audit,
         }).eq('id', lead_id);
         if (!error) {
           if (result.email_validation_status === 'invalid' && suppressionEmail) {
@@ -147,51 +152,35 @@ export async function POST(request: NextRequest) {
     const normalizedUrl = normalizeUrl(website_url);
 
     // ── Attempt to fetch the website ─────────────────────────────────────────
-    let html: string;
+    let html = '';
+    let finalUrl = normalizedUrl;
+    let httpStatus: number | null = null;
+    let contentType = '';
     let website_status: WebsiteStatus = 'CUSTOM_WEBSITE';
-
+    if (isSocialUrl(normalizedUrl)) {
+      return finish({email:null,email_validation_status:'unverified',email_validation_reason:null,
+        facebook_url:null,instagram_url:null,website_status:'FB_ONLY',
+        website_audit:auditWebsite({url:normalizedUrl,status:null,html:''})});
+    }
     try {
       const response = await fetchWithTimeout(normalizedUrl, 10000);
-
-      if (!response.ok) {
-        console.warn(`[enrich] Non-OK response for ${normalizedUrl}: ${response.status}`);
-        website_status = 'DEAD_LINK';
-
-        // Update DB and return early
-
-        const result: EnrichResponse = {
-          email: null,
-          email_validation_status: 'unverified',
-          email_validation_reason: null,
-          facebook_url: null,
-          instagram_url: null,
-          website_status,
-        };
-        return finish(result);
-      }
-
-      html = await readBoundedText(response);
-    } catch (fetchError) {
-      // Network error, timeout, etc.
-      const message =
-        fetchError instanceof Error ? fetchError.message : 'Unknown fetch error';
-      console.warn(`[enrich] Fetch failed for ${normalizedUrl}: ${message}`);
-      website_status = 'DEAD_LINK';
-
-
-      const result: EnrichResponse = {
-        email: null,
-        email_validation_status: 'unverified',
-        email_validation_reason: null,
-        facebook_url: null,
-        instagram_url: null,
-        website_status,
-        error: `Website unreachable: ${message}`,
-      };
-      return finish(result);
+      finalUrl = response.url || normalizedUrl;
+      httpStatus = response.status;
+      contentType = response.headers.get('content-type') ?? '';
+      if (response.ok && /html/i.test(contentType)) html = await readBoundedText(response);
+      else await response.body?.cancel();
+    } catch {
+      // Timeouts, DNS failures, and access restrictions are inconclusive.
+      httpStatus = null;
+    }
+    const website_audit = auditWebsite({url:finalUrl,status:httpStatus,html,contentType});
+    if (website_audit.outcome === 'broken') website_status = 'DEAD_LINK';
+    if (website_audit.outcome === 'social_only') website_status = 'FB_ONLY';
+    if (website_audit.outcome !== 'checked') {
+      return finish({email:null,email_validation_status:'unverified',email_validation_reason:null,
+        facebook_url:null,instagram_url:null,website_status,website_audit});
     }
 
-    // ── Parse with Cheerio ────────────────────────────────────────────────────
     const $ = cheerio.load(html);
 
     const extractedEmail = extractEmail($);
@@ -202,6 +191,7 @@ export async function POST(request: NextRequest) {
     // ── Update the lead in Supabase ───────────────────────────────────────────
 
     const result: EnrichResponse = {
+      website_audit,
       email,
       email_validation_status: emailCheck?.valid ? 'valid' : emailCheck?.reason === 'mx_lookup_failed' ? 'unverified' : emailCheck ? 'invalid' : 'unverified',
       email_validation_reason: emailCheck?.reason ?? null,

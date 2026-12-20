@@ -3,6 +3,7 @@
 export type WebsiteStatus = 'NO_WEBSITE' | 'FB_ONLY' | 'CUSTOM_WEBSITE' | 'DEAD_LINK';
 
 export interface Lead {
+  website_audit?: import('../lib/website-audit').WebsiteAudit | null;
   id: string;
   place_id: string;
   business_name: string;
@@ -26,6 +27,7 @@ export interface Lead {
 export type LeadInsert = Omit<Lead, 'id' | 'created_at'>;
 
 export interface DiscoverRequest {
+  state?: string;
   searchQuery?: string;
   province?: string;
   city?: string;
@@ -44,6 +46,7 @@ export interface EnrichRequest {
 }
 
 export interface EnrichResponse {
+  website_audit?: import('../lib/website-audit').WebsiteAudit;
   warning?: string;
   email: string | null;
   email_validation_status: 'valid' | 'invalid' | 'unverified';

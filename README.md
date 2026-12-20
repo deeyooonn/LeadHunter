@@ -1,5 +1,33 @@
 # LeadHunter
 
+## US city audit pilot (prepared locally)
+
+The active discovery interface now targets **Iowa**, initially **Des Moines** and **Waukee**, as separate manual city searches. This is the initial default pending the owner's state preference. There is no statewide, metro-wide, freeform, or global query path. Restaurants/cafes/bars, local trades, salons/barbers, auto repair/car wash, and pet grooming are supported. Only named businesses with a website or contact signal are retained. OSM does not establish revenue, employee count, or whether a business is mid-sized.
+
+The current US brief retains Supabase. This change does **not** complete the separately requested Firebase migration and has **not** been deployed.
+
+### Before deployment
+
+1. Preserve existing leads, drafts, suppressions, and delivery records. Apply `supabase/migrations/003_us_city_audits.sql` after migrations 001 and 002. It adds `website_audit`, a persistent city geocode cache, and shared database leases. No existing leads or outreach records are deleted.
+2. Configure `SUPABASE_SERVICE_ROLE_KEY` server-side. Discovery stops with an actionable error when the cache or leases are unavailable; it does not bypass rate controls with an in-memory fallback.
+3. Set `OSM_USER_AGENT` to identify the application and a real URL/contact. `NOMINATIM_SEARCH_URL` and `OVERPASS_URL` are configurable server-side. Production uses one Overpass endpoint; rate-limit or timeout errors are not bypassed by rotating mirrors.
+4. Verify that hosting supports the discovery route's 120-second execution allowance. The Overpass query declares 60 seconds and its HTTP request aborts after 65 seconds. The shared lease lasts 90 seconds. No further work starts under an expired lease; a failed release blocks new work until expiration.
+5. Verify one real city search, its cached repeat, one website audit, and saved results before promotion. No live business searches or outbound messages were performed by the local tests.
+
+### Pipeline
+
+- **Discover:** Structured US city/state geocoding, exact city relation plus a bounded box on every Overpass clause, then a coordinate/city-tag check on returned objects. `nwr` includes nodes, ways, and relations. POST query bodies use `[out:json][timeout:60];` and `out center tags;`. Partial Overpass responses are rejected.
+- **Audit:** Inspect bounded public HTML through the existing URL/DNS/redirect protections. Record checked URL, timestamp, HTTP status, evidence, confidence, and suggested service. Social-only URLs and HTTP 404/410 links are distinct from inconclusive failures. Timeouts, 403/429/5xx responses, and JavaScript/access-challenge pages require review. Missing viewport/contact actions and legacy markup are review signals, not proof of a bad design. An old copyright year alone does not mark a site outdated.
+- **Review:** Sort by opportunity score, filter high/medium/low/review/unchecked, expand evidence and suggested services, and export them to CSV. Email MX validation is separate from the website audit. Rediscovery keeps saved audit/contact/outreach fields; failed audits do not erase known contact details. The existing outreach system remains separate and in dry-run mode.
+
+Nominatim usage is user-triggered and cached. Shared leases serialize requests across server instances and enforce at least a one-second cooldown after each geocoding request finishes. Read the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) before enabling public use: app-wide maximum one request/second, identifying User-Agent, caching, attribution, no autocomplete/systematic bulk geocoding. Respect [Overpass service limits](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html); use a suitable hosted/self-hosted service for sustained commercial demand. OSM attribution is shown on the results screen.
+
+### Validation
+
+`npm test` includes city isolation, contact retention, website audit classification, PostgreSQL lease permissions/cooldowns, and the existing email, SSRF, and outreach tests. `npm run build` checks production compilation and types. After building, run `python tests/us-pilot-browser.py` (Python Playwright required) for built-app API and desktop/mobile UI checks using only local database/OSM fixtures. The script owns ports 4189 and 4192 and shuts down its test servers. Live Supabase permissions, OSM availability, and production persistence still require deployment validation.
+
+## Existing application background
+
 LeadHunter is a standalone Next.js dashboard for researching local businesses. It discovers places from OpenStreetMap, checks public business websites for contact details, and supports review and CSV export.
 
 - Live app: https://leadhunter-snowy.vercel.app
