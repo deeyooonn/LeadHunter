@@ -78,3 +78,7 @@ test('draft prompt limits the model to the supplied lead and sender details', ()
   assert.match(prompt, /Dionel/);
   assert.match(prompt, /Do not infer or invent/);
 });
+test('a null MX record explicitly means the domain does not accept mail', async () => {
+  const result = await validateEmailMx('hello@business.ph', async () => [{exchange:'.',priority:0}]);
+  assert.equal(result.valid,false);
+});

@@ -8,6 +8,8 @@
 
 # testing
 /coverage
+/.data/
+/artifacts/
 
 # next.js
 /.next/

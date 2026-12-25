@@ -46,6 +46,8 @@ export interface EnrichRequest {
 }
 
 export interface EnrichResponse {
+  phone?: string | null;
+  pages_scanned?: number;
   website_audit?: import('../lib/website-audit').WebsiteAudit;
   warning?: string;
   email: string | null;

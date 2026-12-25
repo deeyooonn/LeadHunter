@@ -4,6 +4,7 @@ import { Agent } from 'undici';
 
 type AddressRecord = { address: string; family: number };
 type SafeFetchOptions = {
+  signal?: AbortSignal;
   lookup?: (hostname: string) => Promise<AddressRecord[]>;
   fetchImpl?: typeof fetch;
   maxRedirects?: number;
@@ -101,12 +102,13 @@ export async function fetchPublicUrl(value: string, options: SafeFetchOptions = 
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxRedirects = options.maxRedirects ?? 5;
   const timeoutMs = options.timeoutMs ?? 10000;
+  const signal=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(options.signal ? [options.signal] : [])]);
   let url = await validatePublicUrl(value, lookup);
 
   for (let redirects = 0; redirects <= maxRedirects; redirects++) {
     const init: RequestInit & { dispatcher?: Agent } = {
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; LeadHunter/1.0)',
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -117,6 +119,7 @@ export async function fetchPublicUrl(value: string, options: SafeFetchOptions = 
     const response = await fetchImpl(url.toString(), init);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
+    await response.body?.cancel();
     if (!location || redirects === maxRedirects) throw new Error('Website redirected too many times.');
     url = await validatePublicUrl(new URL(location, url).toString(), lookup);
   }

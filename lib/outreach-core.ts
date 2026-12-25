@@ -34,7 +34,7 @@ export async function validateEmailMx(
   const domain = normalized.email.split('@')[1];
   try {
     const records = await lookupMx(domain);
-    return records.length > 0
+    return records.some(record => record.exchange && record.exchange !== '.')
       ? normalized
       : { ...normalized, valid: false, reason: 'no_mx' };
   } catch {

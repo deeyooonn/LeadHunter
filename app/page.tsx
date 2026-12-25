@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Search, MapPin, Check, Copy, Loader2, RefreshCw, Sparkles, ShieldCheck, Inbox, X, ArrowUpRight } from 'lucide-react';
-import { PILOT_STATE, US_NICHES } from '@/lib/us-discovery';
+import { PH_PROVINCES, PH_NICHES } from '@/lib/ph-discovery';
 import type { DiscoverRequest, Lead, WebsiteStatus } from '@/types/lead';
 
 type Section = 'discovery' | 'outreach';
@@ -69,7 +69,12 @@ function statusLabel(status: OutreachStatus) {
 
 export default function Dashboard() {
   const [section, setSection] = useState<Section>('discovery');
-  const [city, setCity] = useState(PILOT_STATE.cities[0]);
+  const [province, setProvince] = useState('Cavite');
+  const [city, setCity] = useState('Bacoor City');
+  const cities=PH_PROVINCES.find(p=>p.name===province)?.cities ?? [];
+  const scanRequests=useRef(new Map<string,AbortController>());
+  const stopRequested=useRef(false);
+  const [resultLocation,setResultLocation]=useState('');
   const [lightTheme, setLightTheme] = useState(false);
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [businessType, setBusinessType] = useState('all');
@@ -157,20 +162,34 @@ export default function Dashboard() {
 
   useEffect(() => { void loadOutreach(); }, [loadOutreach]);
 
+  const loadSaved=useCallback(async()=>{
+    setSearching(true);setError('');
+    try {
+      const response=await fetch('/api/discover');const data=await response.json();
+      if(!response.ok)throw new Error(data.error ?? 'Could not load saved leads.');
+      setLeads(data.leads ?? []);setHasSearched(true);setResultLocation('Saved leads across your searches');
+      setNotice(data.storage==='local' ? 'Leads and audits are saved on this computer. Export a CSV for a portable copy.' : 'Loaded saved leads.');
+    }catch(err){setError(err instanceof Error ? err.message : 'Could not load saved leads.');}
+    finally{setSearching(false);}
+  },[]);
+  useEffect(()=>{void loadSaved();},[loadSaved]);
+
   const search = async () => {
-    if (searching) return;
+    if (searching || enriching || busyIds.size) return;
     setSearching(true);
     setError('');
     setNotice('');
     setToast('');
     setLeads([]);
     setHasSearched(true);
+    setPriorityFilter('ALL');setStatusFilter('ALL');setValidatedOnly(false);setTableSearch('');setResultLocation('');
     try {
-      const payload: DiscoverRequest = {state:PILOT_STATE.name, city, businessType};
+      const payload: DiscoverRequest = {province, city, businessType};
       const response = await fetch('/api/discover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status}). Please try again.`);
       setLeads(data.leads ?? []); setNotice(data.warning ?? '');
+      setResultLocation(data.scope?.displayName ?? `${city}, ${province}, Philippines`);
       if (data.leads?.length) setToast(`${data.leads.length} businesses found`);
       else setToast(data.message ?? 'No businesses found for this search.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Search failed.'); }
@@ -179,28 +198,29 @@ export default function Dashboard() {
 
   const enrichOne = async (lead: Lead) => {
     const auditUrl=lead.website_url ?? lead.facebook_url ?? lead.instagram_url;
-    if (!auditUrl || busyIds.has(lead.id)) return;
+    if (!auditUrl || scanRequests.current.has(lead.id)) return false;
+    const controller=new AbortController();scanRequests.current.set(lead.id,controller);
     setBusyIds((current) => new Set(current).add(lead.id));
     try {
-      const response = await fetch('/api/enrich', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: lead.id, website_url: auditUrl }) });
+      const response = await fetch('/api/enrich', { method: 'POST', signal:controller.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: lead.id, website_url: auditUrl }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? 'Could not check this website.');
-      setLeads((current) => current.map((item) => item.id === lead.id ? { ...item, ...data, email:data.email ?? item.email, facebook_url:data.facebook_url ?? item.facebook_url, instagram_url:data.instagram_url ?? item.instagram_url, email_validation_status:data.email ? data.email_validation_status : item.email_validation_status } : item));
+      setLeads((current) => current.map((item) => item.id === lead.id ? { ...item, ...data, phone:data.phone ?? item.phone, email:data.email ?? item.email, facebook_url:data.facebook_url ?? item.facebook_url, instagram_url:data.instagram_url ?? item.instagram_url, email_validation_status:data.email ? data.email_validation_status : item.email_validation_status } : item));
       if (data.warning) setNotice(data.warning);
-      setToast(data.email ? `Usable address checked for ${lead.business_name}` : `Checked ${lead.business_name}; no validated email found`);
-    } catch (err) { setToast(err instanceof Error ? err.message : 'Enrichment failed.'); }
-    finally { setBusyIds((current) => { const next = new Set(current); next.delete(lead.id); return next; }); }
+      setToast(data.email_validation_status==='valid' ? `Email domain checked for ${lead.business_name}` : `Checked ${lead.business_name}; review contact details`);
+      return true;
+    } catch (err) {if(!controller.signal.aborted)setToast(err instanceof Error ? err.message : 'Enrichment failed.');return false;}
+    finally {scanRequests.current.delete(lead.id); setBusyIds((current) => { const next = new Set(current); next.delete(lead.id); return next; }); }
   };
 
   const enrichAll = async () => {
-    const remaining = leads.filter((lead) => (lead.website_url || lead.facebook_url || lead.instagram_url) && !lead.website_audit);
+    const remaining = filteredLeads.filter((lead) => (lead.website_url || lead.facebook_url || lead.instagram_url) && !lead.website_audit);
     if (!remaining.length) { setToast('No websites need checking.'); return; }
-    setEnriching(true); setEnrichProgress({ current: 0, total: remaining.length });
-    for (const lead of remaining) {
-      await enrichOne(lead);
-      setEnrichProgress((current) => ({ ...current, current: current.current + 1 }));
-    }
-    setEnriching(false); setToast('Website checks finished.');
+    stopRequested.current=false;setEnriching(true); setEnrichProgress({ current: 0, total: remaining.length });
+    let next=0,completed=0,failed=0;
+    const worker=async()=>{while(!stopRequested.current && next<remaining.length){const lead=remaining[next++];if(await enrichOne(lead))completed++;else if(!stopRequested.current)failed++;setEnrichProgress(current=>({...current,current:current.current+1}));}};
+    await Promise.all([worker(),worker()]);
+    setEnriching(false); setToast(`${stopRequested.current ? 'Stopped.' : 'Checks finished.'} ${completed} checked${failed ? `; ${failed} failed; retry individually` : ''}.`);
   };
 
   const saveToken = () => {
@@ -274,7 +294,7 @@ export default function Dashboard() {
               <span className="grid h-9 w-9 place-items-center rounded-xl border border-neutral-700 bg-neutral-900 text-neutral-300"><MapPin size={17} /></span>
               <h1 className="text-xl font-semibold tracking-tight">LeadHunter</h1>
             </div>
-            <p className="mt-2 text-sm text-neutral-500">US website opportunities, one city at a time.</p>
+            <p className="mt-2 text-sm text-neutral-500">Find Philippine businesses you can help. Review the evidence, then reach out.</p>
           </div>
           <div className="flex rounded-lg border border-neutral-800 bg-neutral-900 p-1" role="tablist" aria-label="Workspace section">
             <button role="tab" aria-selected={section === 'discovery'} onClick={() => setSection('discovery')} className={`rounded-md px-3 py-2 text-sm ${section === 'discovery' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'}`}>Discovery</button>
@@ -285,16 +305,16 @@ export default function Dashboard() {
         {section === 'discovery' ? <>
           <section className="mt-7 rounded-xl border border-neutral-800 bg-neutral-900/50 p-4 sm:p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-sm font-medium text-neutral-100">Iowa pilot</h2><p className="mt-1 text-xs text-neutral-500">Discover businesses with a website or contact signal. Search each city separately.</p></div>
+              <div><h2 className="text-sm font-medium text-neutral-100">Find your next client</h2><p className="mt-1 text-xs text-neutral-500">Choose a city and niche. Audit their websites, review opportunities, and export your shortlist.</p></div>
               <button className={buttonClass} onClick={() => {const next=!lightTheme;setLightTheme(next);localStorage.setItem('leadhunter-theme',next ? 'light' : 'dark');}}>{lightTheme ? 'Dark mode' : 'Light mode'}</button>
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr_auto]">
-              <label className="text-xs text-neutral-500">State<input readOnly value={PILOT_STATE.name + ', USA'} className={`${inputClass} mt-1.5`} /></label>
-              <label className="text-xs text-neutral-500">City<select className={`${inputClass} mt-1.5`} value={city} onChange={event=>setCity(event.target.value)}>{PILOT_STATE.cities.map(item=><option key={item}>{item}</option>)}</select></label>
-              <label className="text-xs text-neutral-500">Business type<select className={`${inputClass} mt-1.5`} value={businessType} onChange={event=>setBusinessType(event.target.value)}>{US_NICHES.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-              <button className={`${primaryClass} self-end`} onClick={()=>void search()} disabled={searching || enriching}><Search size={15}/>{searching ? 'Searching...' : 'Search city'}</button>
+              <label className="text-xs text-neutral-500">Province / region<select disabled={searching || enriching} value={province} className={`${inputClass} mt-1.5`} onChange={event=>{setProvince(event.target.value);setCity(PH_PROVINCES.find(p=>p.name===event.target.value)?.cities[0] ?? '');}}>{PH_PROVINCES.map(p=><option key={p.name}>{p.name}</option>)}</select></label>
+              <label className="text-xs text-neutral-500">City / municipality<select disabled={searching || enriching} className={`${inputClass} mt-1.5`} value={city} onChange={event=>setCity(event.target.value)}>{cities.map(item=><option key={item}>{item}</option>)}</select></label>
+              <label className="text-xs text-neutral-500">Business type<select disabled={searching || enriching} className={`${inputClass} mt-1.5`} value={businessType} onChange={event=>setBusinessType(event.target.value)}>{PH_NICHES.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <button className={`${primaryClass} self-end`} onClick={()=>void search()} disabled={searching || enriching || busyIds.size>0}><Search size={15}/>{searching ? 'Loading...' : 'Search city'}</button>
             </div>
-            <p className="mt-3 text-xs text-neutral-500">OSM coverage is incomplete. Business size, visual design, and mobile usability require manual review.</p>
+            <p className="mt-3 text-xs text-neutral-500">Searches can take up to 90 seconds. Map coverage varies; a missing website listing does not prove a business has no website.</p>
           </section>
 
           {error && <p role="alert" className="mt-4 rounded-lg border border-neutral-700 bg-neutral-900 px-4 py-3 text-sm text-neutral-300">{error}</p>}
@@ -311,11 +331,13 @@ export default function Dashboard() {
 
           <section className="mt-7">
             <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-              <div><h2 className="text-sm font-medium">Results</h2><p className="mt-1 text-xs text-neutral-500">{filteredLeads.length} shown · {leads.length} found</p></div>
+              <div><h2 className="text-sm font-medium">Results</h2><p className="mt-1 text-xs text-neutral-500">{filteredLeads.length} shown · {leads.length} found</p><p className="mt-1 text-xs text-neutral-500">{resultLocation}</p></div>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex min-h-10 items-center gap-2 rounded-lg border border-neutral-800 px-3 text-xs text-neutral-400"><input type="checkbox" checked={validatedOnly} onChange={(event) => setValidatedOnly(event.target.checked)} className="accent-neutral-300" />Validated email only</label>
                 <button className={buttonClass} onClick={() => void enrichAll()} disabled={enriching || searching || busyIds.size > 0 || !leads.length}><RefreshCw size={14} />{enriching ? `Checking ${enrichProgress.current}/${enrichProgress.total}` : 'Audit websites'}</button>
-                <button className={buttonClass} onClick={() => exportToCSV(leads)} disabled={!leads.length}><Download size={14} />Export CSV</button>
+                {enriching && <button className={buttonClass} onClick={()=>{stopRequested.current=true;scanRequests.current.forEach(controller=>controller.abort());}}>Stop checks</button>}
+                <button className={buttonClass} onClick={() => void loadSaved()} disabled={searching || enriching || busyIds.size>0}>Saved leads</button>
+                <button className={buttonClass} onClick={() => exportToCSV(filteredLeads)} disabled={!filteredLeads.length}><Download size={14} />Export CSV</button>
               </div>
             </div>
 
@@ -337,7 +359,7 @@ export default function Dashboard() {
                     {filteredLeads.map((lead) => <tr key={lead.id} className="transition hover:bg-neutral-900/70">
                       <td className="max-w-[280px] px-4 py-3.5"><div className="truncate font-medium text-neutral-200">{lead.business_name}</div><div className="mt-1 truncate text-xs text-neutral-500">{lead.address}</div></td>
                       <td className="px-4 py-3.5"><div className="flex items-center gap-1 text-xs text-neutral-300">{lead.email ? <>{lead.email}<CopyButton value={lead.email} /></> : <span className="text-neutral-600">No email found</span>}</div><div className="mt-1 text-xs text-neutral-600">{lead.phone ?? 'No phone listed'}</div></td>
-                      <td className="px-4 py-3.5">{lead.website_url ? <a className="inline-flex max-w-[160px] items-center gap-1 truncate text-xs text-neutral-400 hover:text-white" href={lead.website_url} target="_blank" rel="noreferrer">{lead.website_url.replace(/^https?:\/\//, '')}<ArrowUpRight size={12} /></a> : <span className="text-xs text-neutral-600">{lead.website_status === 'FB_ONLY' ? 'Social only' : 'None listed'}</span>}</td>
+                      <td className="px-4 py-3.5">{lead.website_url ? <a className="inline-flex max-w-[160px] items-center gap-1 truncate text-xs text-neutral-400 hover:text-white" href={lead.website_url} target="_blank" rel="noreferrer">{lead.website_url.replace(/^https?:\/\//, '')}<ArrowUpRight size={12} /></a> : <span className="text-xs text-neutral-600">{lead.website_status === 'FB_ONLY' ? 'Social only' : 'None listed'}</span>}<div className="mt-2 flex flex-wrap gap-2 text-xs text-neutral-400">{lead.facebook_url && <a href={lead.facebook_url} target="_blank" rel="noreferrer" className="underline">Facebook</a>}{lead.instagram_url && <a href={lead.instagram_url} target="_blank" rel="noreferrer" className="underline">Instagram</a>}{lead.google_maps_url && <a href={lead.google_maps_url} target="_blank" rel="noreferrer" className="underline">Map</a>}</div></td>
                       <td className="min-w-[250px] max-w-[360px] px-4 py-3.5 text-xs">
                         {lead.website_audit ? <details><summary className="cursor-pointer font-medium capitalize">{lead.website_audit.priority === 'review' ? 'Needs manual review' : `${lead.website_audit.priority} opportunity`} - {lead.website_audit.score}/100</summary>
                           <p className="mt-2 text-neutral-500">Checked {new Date(lead.website_audit.checked_at).toLocaleString()}. Automated HTML signals, not a visual verdict.</p>
