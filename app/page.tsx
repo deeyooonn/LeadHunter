@@ -176,7 +176,7 @@ export default function Dashboard() {
       const response = await fetch('/api/discover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error ?? `Search failed (${response.status}). Please try again.`);
-      setLeads(data.leads ?? []); setNotice(data.warning ?? '');
+      setLeads(data.leads ?? []); setNotice([data.location ? `Searched: ${data.location}` : '',data.warning].filter(Boolean).join(' '));
       if (data.leads?.length) setToast(`${data.leads.length} businesses found`);
       else setToast(data.message ?? 'No businesses found for this search.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Search failed.'); }

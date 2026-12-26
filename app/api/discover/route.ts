@@ -1,20 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Lead, LeadInsert, WebsiteStatus, DiscoverRequest } from '@/types/lead';
 import { getTechnologyOverpassFilters } from '@/lib/technology';
-import { requireGeocodeResult } from '@/lib/location-resolution';
+import { requireGeocodeResult,geocodeSearchQuery } from '@/lib/location-resolution';
+import { containsPoint,type Boundary } from '@/lib/geometry';
+import { readBoundedText } from '@/lib/safe-url';
 
 export const maxDuration = 60;
 
 // ─── Nominatim Types ──────────────────────────────────────────────────────────
 
-interface NominatimResult {
-  boundingbox: [string, string, string, string]; // [south, north, west, east]
-  display_name: string;
-  lat: string;
-  lon: string;
-  osm_type?: string;
-  osm_id?: number;
-}
 
 // ─── Overpass API Types ───────────────────────────────────────────────────────
 
@@ -44,16 +38,12 @@ interface OsmElement {
 
 interface OverpassResponse {
   elements: OsmElement[];
+  remark?: string;
 }
 
-// Public Overpass API servers for automatic failover/load balancing
+// One configurable provider; do not rotate mirrors to bypass service limits.
 const OVERPASS_MIRRORS = [
-  // Recent production requests show this mirror returning usable results more
-  // often than the others, so try it before spending time on fallbacks.
-  'https://ovp.dresel.systems/api-as/interpreter',
-  'https://maps.vk.com/osm/tools/overpass/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
+  process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter',
 ];
 
 class OverpassUnavailableError extends Error {
@@ -126,20 +116,22 @@ function buildAddress(tags: OsmElement['tags'], fallbackArea: string): string {
 
 async function geocodeQuery(
   searchQuery: string
-): Promise<{ bbox: [number, number, number, number]; displayName: string; areaId?: number }> {
-  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(searchQuery)}&format=json&limit=1`;
+): Promise<{ bbox: [number, number, number, number]; displayName: string; areaId?: number; boundary:Boundary }> {
+  const url=new URL(process.env.NOMINATIM_SEARCH_URL || 'https://nominatim.openstreetmap.org/search');
+  url.search=new URLSearchParams({q:geocodeSearchQuery(searchQuery),format:'jsonv2',countrycodes:'ph',limit:'5',addressdetails:'1',namedetails:'1',polygon_geojson:'1'}).toString();
 
   console.log(`[discover] Nominatim geocoding: "${searchQuery}"`);
 
   const response = await fetch(url, {
     headers: {
-      'User-Agent': 'LeadHunter/1.0 (local-lead-generation-tool)',
+      'User-Agent': 'LeadHunterApp/1.0 (+https://github.com/deeyooonn/LeadHunter)',
       'Accept-Language': 'en',
     },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(12000),
+    next:{revalidate:86400},
   });
 
-  const results = response.ok ? await response.json() as NominatimResult[] : [];
+  const results:unknown = response.ok ? JSON.parse(await readBoundedText(response,8*1024*1024)) : [];
   const first = requireGeocodeResult(response.ok, results, searchQuery);
   const [south, north, west, east] = first.boundingbox.map(Number) as [number, number, number, number];
 
@@ -155,7 +147,7 @@ async function geocodeQuery(
     `[discover] Nominatim resolved: "${first.display_name}" areaId=${areaId ?? 'none'} bbox=[${south},${north},${west},${east}]`
   );
 
-  return { bbox: [south, north, west, east], displayName: first.display_name, areaId };
+  return { bbox: [south, north, west, east], displayName: first.display_name, areaId, boundary:first.geojson };
 }
 
 // ─── Step 2: Overpass QL Generator & Query with Failover ──────────────────────
@@ -167,7 +159,7 @@ function buildOverpassQuery(
 ): string {
   const [south, north, west, east] = bbox;
   // If an exact administrative area polygon is resolved, use area.searchArea for 100% boundary accuracy!
-  const spatialFilter = areaId ? `(area.searchArea)` : `(${south},${west},${north},${east})`;
+  const spatialFilter = `${areaId ? '(area.searchArea)' : ''}(${south},${west},${north},${east})`;
   const areaHeader = areaId ? `area(${areaId})->.searchArea;\n` : '';
 
   let filters: string[] = [];
@@ -265,7 +257,7 @@ function buildOverpassQuery(
   return `
 [out:json][timeout:25];
 ${areaHeader}(
-  ${filters.join('\n  ')}
+  ${filters.map(filter=>filter.replace(/^nw\[/,'nwr[')).join('\n  ')}
 );
 out center 150;
   `.trim();
@@ -293,10 +285,10 @@ async function queryOverpass(
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
-          'User-Agent': 'LeadHunter/1.0 (local-lead-generation-tool)',
+          'User-Agent': 'LeadHunterApp/1.0 (+https://github.com/deeyooonn/LeadHunter)',
         },
         body: `data=${encodeURIComponent(overpassQuery)}`,
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(35000),
       });
 
       if (!response.ok) {
@@ -308,7 +300,7 @@ async function queryOverpass(
         continue;
       }
 
-      const responseBody = await response.text();
+      const responseBody = await readBoundedText(response,8*1024*1024);
       let data: OverpassResponse;
       try {
         data = JSON.parse(responseBody) as OverpassResponse;
@@ -319,7 +311,7 @@ async function queryOverpass(
         continue;
       }
 
-      if (!data || !Array.isArray(data.elements)) {
+      if (!data || !Array.isArray(data.elements) || data.remark) {
         console.warn(`[discover] Mirror ${mirror} returned an invalid response shape. Failing over...`);
         lastError = new Error('Overpass mirror returned an invalid response shape');
         continue;
@@ -438,15 +430,19 @@ export async function POST(request: NextRequest) {
     );
 
     // ── Step 1: Geocode via Nominatim ─────────────────────────────────────────
-    const { bbox, displayName, areaId } = await geocodeQuery(locationTarget);
+    const { bbox, displayName, areaId, boundary } = await geocodeQuery(locationTarget);
 
     // ── Step 2: Query Overpass with mirror failover ───────────────────────────
-    const elements = await queryOverpass(bbox, businessType, areaId);
+    const elements = (await queryOverpass(bbox, businessType, areaId)).filter(element=>{
+      const lat=element.lat ?? element.center?.lat,lon=element.lon ?? element.center?.lon;
+      return typeof lat==='number' && typeof lon==='number' && containsPoint(boundary,lon,lat);
+    });
 
     if (elements.length === 0) {
       console.warn(`[discover] Overpass returned 0 elements for "${locationTarget}"`);
       return NextResponse.json({
         leads: [],
+        location:displayName,
         message: 'No businesses found in this area with the selected filter.',
       });
     }
@@ -474,7 +470,7 @@ export async function POST(request: NextRequest) {
         .from('leads')
         .upsert(usingLegacySchema ? chunk.map(toLegacyLead) : chunk, {
           onConflict: 'place_id',
-          ignoreDuplicates: false,
+          ignoreDuplicates: true,
         })
         .select();
 
@@ -483,11 +479,19 @@ export async function POST(request: NextRequest) {
         usingLegacySchema = true;
         ({ data: upsertedChunk, error: dbError } = await supabaseServer
           .from('leads')
-          .upsert(chunk.map(toLegacyLead), { onConflict: 'place_id', ignoreDuplicates: false })
+          .upsert(chunk.map(toLegacyLead), { onConflict: 'place_id', ignoreDuplicates: true })
           .select());
         if (!dbError) {
           storageWarning = 'Results were saved. Apply the lead-fields migration to store category, location, and email-validation details.';
         }
+      }
+
+      if (!dbError) {
+        // Insert new discoveries only, then load all matching rows, including reviewed leads.
+        // A search must never reset saved email/social/contact or outreach fields.
+        const selected=await supabaseServer.from('leads').select('*').in('place_id',chunk.map(lead=>lead.place_id));
+        upsertedChunk=selected.data;
+        dbError=selected.error;
       }
 
       if (dbError) {
@@ -503,6 +507,7 @@ export async function POST(request: NextRequest) {
         console.log(`[discover] Returned ${fallbackLeads.length} leads in memory (Supabase migration pending)`);
         return NextResponse.json({
           leads: fallbackLeads,
+          location:displayName,
           warning: 'Database saving is unavailable. These results are available for this session and can be exported to CSV.',
         });
       }
@@ -522,7 +527,7 @@ export async function POST(request: NextRequest) {
 
     console.log(`[discover] Successfully upserted ${allUpserted.length} leads for "${locationTarget}"`);
 
-    return NextResponse.json({ leads: allUpserted, warning: storageWarning });
+    return NextResponse.json({ leads: allUpserted, warning: storageWarning,location:displayName });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'An unexpected error occurred';
     console.error('[discover] Unhandled error:', err);
